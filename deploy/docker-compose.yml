@@ -1,0 +1,130 @@
+name: adoptai
+
+# Common service definitions shared by every environment. Except for nginx
+# (always the stock image), services here have no `build:`/`image:` key —
+# docker-compose.local.yml or docker-compose.prod.yml must always be layered
+# on top before `up`.
+
+networks:
+  internal:
+    driver: bridge
+
+volumes:
+  hf-cache:
+  redis-data:
+  uploads-data:
+
+services:
+  nginx:
+    image: nginx:1.27-alpine
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx/conf.d:/etc/nginx/conf.d:ro
+    networks:
+      - internal
+    depends_on:
+      be:
+        condition: service_healthy
+      fe:
+        condition: service_healthy
+    healthcheck:
+      # Alpine's busybox wget resolves "localhost" IPv6-first (::1) and
+      # doesn't fall back to the IPv4 entry, so it reports "connection
+      # refused" against a server bound only to 0.0.0.0 — use 127.0.0.1.
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  fe:
+    networks:
+      - internal
+    environment:
+      NEXT_PUBLIC_API_URL: /api/v1
+      # 로그인 화면에 노출할 소셜 버튼. BE에 키가 설정된 provider만 적을 것.
+      NEXT_PUBLIC_OAUTH_PROVIDERS: ${NEXT_PUBLIC_OAUTH_PROVIDERS:-}
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  be:
+    networks:
+      - internal
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      # STT/Vision hostnames resolve to either the real ml services (--profile ml)
+      # or ml-mock aliased onto both names (--profile mock) — BE code never branches on it.
+      STT_BASE_URL: http://stt:8000
+      VISION_BASE_URL: http://vision:8000
+      LOCAL_UPLOAD_DIR: /var/lib/adoptai/uploads
+    volumes:
+      - uploads-data:/var/lib/adoptai/uploads
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  redis:
+    image: redis:7-alpine
+    networks:
+      - internal
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  # --- ml profile: real CPU inference services (AdoptAI-STT / AdoptAI-VISION) ---
+  stt:
+    profiles: ["ml"]
+    networks:
+      - internal
+    environment:
+      REDIS_URL: redis://redis:6379/0
+    volumes:
+      - hf-cache:/home/adoptai/.cache/huggingface
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  vision:
+    profiles: ["ml"]
+    networks:
+      - internal
+    volumes:
+      - hf-cache:/home/adoptai/.cache/huggingface
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+
+  # --- mock profile: single stub replacing both stt and vision ---
+  ml-mock:
+    profiles: ["mock"]
+    build:
+      context: ../mock
+    networks:
+      internal:
+        aliases:
+          - stt
+          - vision
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 3s
+      retries: 5

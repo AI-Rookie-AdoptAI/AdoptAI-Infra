@@ -1,0 +1,74 @@
+# Local dev overlay. Sibling repos are expected at ../../BE, ../../STT, ../../VISION
+# (see scripts/bootstrap.sh). Builds from source + mounts code for live reload.
+
+services:
+  fe:
+    build:
+      context: ../../FE
+      target: development
+    volumes:
+      - ../../FE:/app
+      - fe-node-modules:/app/node_modules
+      - fe-next-cache:/app/.next
+    ports:
+      - "3000:3000"
+
+  be:
+    build:
+      context: ../../BE
+    volumes:
+      - ../../BE:/app
+    env_file:
+      - .env
+    ports:
+      - "8000:8000"
+    depends_on:
+      redis:
+        condition: service_healthy
+      db:
+        condition: service_healthy
+
+  db:
+    image: postgres:16-alpine
+    networks:
+      - internal
+    environment:
+      POSTGRES_USER: adoptai
+      POSTGRES_PASSWORD: adoptai
+      POSTGRES_DB: adoptai
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U adoptai"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  # `make local` (mock profile) never touches these two; only `local-ml` does.
+  stt:
+    build:
+      context: ../../STT
+    # STT's LLM stages (slot extraction/askback/notice) read GCP_PROJECT_ID,
+    # GOOGLE_APPLICATION_CREDENTIALS, GCP_LOCATION — supplied via .env, with
+    # the service-account JSON mounted at the path the env var points to
+    # (see .env.example).
+    env_file:
+      - .env
+    volumes:
+      - ../../STT:/app
+      - hf-cache:/home/adoptai/.cache/huggingface
+      - ${GCP_CREDENTIALS_FILE:-./gcp-credentials.json}:/run/secrets/gcp-credentials.json:ro
+
+  vision:
+    build:
+      context: ../../VISION
+    volumes:
+      - ../../VISION:/app
+      - hf-cache:/home/adoptai/.cache/huggingface
+
+volumes:
+  fe-node-modules:
+  fe-next-cache:
+  postgres-data:

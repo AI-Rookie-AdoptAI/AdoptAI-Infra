@@ -1,0 +1,23 @@
+# Production overlay. Images are immutable sha tags from versions.env — never `latest`.
+
+services:
+  fe:
+    image: ghcr.io/ai-rookie-adoptai/adoptai-fe:${FE_TAG}
+
+  be:
+    image: ghcr.io/ai-rookie-adoptai/adoptai-be:${BE_TAG}
+    env_file:
+      - .env
+
+  stt:
+    image: ghcr.io/ai-rookie-adoptai/adoptai-stt:${STT_TAG}
+    # Same GCP env contract as the local overlay — see .env.example. On EC2 the
+    # service-account JSON is fetched from SSM Parameter Store by deploy.sh.
+    env_file:
+      - .env
+    volumes:
+      - hf-cache:/home/adoptai/.cache/huggingface
+      - ${GCP_CREDENTIALS_FILE:-./gcp-credentials.json}:/run/secrets/gcp-credentials.json:ro
+
+  vision:
+    image: ghcr.io/ai-rookie-adoptai/adoptai-vision:${VISION_TAG}
