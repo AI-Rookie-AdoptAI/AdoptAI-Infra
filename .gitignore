@@ -1,0 +1,6 @@
+deploy/.env
+deploy/gcp-credentials.json
+.terraform/
+*.tfstate
+*.tfstate.*
+.DS_Store

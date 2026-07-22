@@ -1,0 +1,76 @@
+name: Deploy
+
+on:
+  repository_dispatch:
+    types: [deploy]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: deploy-versions
+  cancel-in-progress: false
+
+jobs:
+  update-versions:
+    runs-on: ubuntu-latest
+    outputs:
+      service: ${{ github.event.client_payload.service }}
+      tag: ${{ github.event.client_payload.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Update deploy/versions.env
+        run: |
+          service="${{ github.event.client_payload.service }}"
+          tag="${{ github.event.client_payload.tag }}"
+          case "$service" in
+            fe) key=FE_TAG ;;
+            be) key=BE_TAG ;;
+            stt) key=STT_TAG ;;
+            vision) key=VISION_TAG ;;
+            *) echo "unknown service '$service'" >&2; exit 1 ;;
+          esac
+          if [[ ! "$tag" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "invalid image tag '$tag' (expected a full git sha)" >&2
+            exit 1
+          fi
+          if ! grep -q "^${key}=" deploy/versions.env; then
+            echo "unknown service '$service' (no ${key} in versions.env)" >&2
+            exit 1
+          fi
+          sed -i "s#^${key}=.*#${key}=${tag}#" deploy/versions.env
+          cat deploy/versions.env
+
+      - name: Commit and push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add deploy/versions.env
+          git commit -m "deploy: ${{ github.event.client_payload.service }}@${{ github.event.client_payload.tag }}" || echo "nothing to commit"
+          git push
+
+  # --- everything below needs Phase 2 (Terraform: EC2 + IAM + SSM) to exist.
+  # It WILL fail until AWS_DEPLOY_ROLE_ARN / AWS_REGION / EC2_TAG_NAME are
+  # configured (repo secrets/vars) and an SSM-managed instance is actually
+  # running deploy/ + scripts/deploy.sh. That's expected for now, not a bug —
+  # the update-versions job above is what's actually usable today.
+  deploy-to-ec2:
+    needs: update-versions
+    runs-on: ubuntu-latest
+    steps:
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Run scripts/deploy.sh on EC2 via SSM
+        run: |
+          aws ssm send-command \
+            --targets "Key=tag:Name,Values=${{ vars.EC2_TAG_NAME }}" \
+            --document-name "AWS-RunShellScript" \
+            --parameters commands="cd /opt/adoptai-infra && git pull && bash scripts/deploy.sh" \
+            --comment "deploy ${{ needs.update-versions.outputs.service }}@${{ needs.update-versions.outputs.tag }}"
