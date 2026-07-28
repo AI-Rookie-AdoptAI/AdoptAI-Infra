@@ -12,6 +12,7 @@ The photo endpoint also mirrors VISION's POST /select-best-photo contract.
 """
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -21,7 +22,7 @@ from pydantic import BaseModel
 
 app = FastAPI(title="AdoptAI ML Mock")
 
-_rounds: dict[str, int] = {}
+_sessions: dict[str, dict[str, Any]] = {}
 
 # Shape mirrors AdoptAI-STT models/slots.py AdoptionNoticeSlots exactly — BE's
 # draft_from_completion unpacks these keys into ApiDraftPetInfo, so key names
@@ -37,16 +38,42 @@ def _fixed_slots() -> dict[str, Any]:
         "species": "dog",
         "breed": "믹스견",
         "estimated_age": {"value": 3, "unit": "년"},
-        "sex": "미상",
+        "sex": "암컷",
         "is_neutered": False,
         "weight_kg": 8.5,
-        "appearance": "갈색 단모",
+        "appearance": None,
         "health_conditions": [],
-        "personality_notes": "사람을 잘 따름",
+        "personality_notes": None,
         "rescue_region": None,
         "rescue_date": datetime.now(KOREA_TIMEZONE).date().isoformat(),
-        "contact_methods": [{"type": "phone", "value": "02-1234-5678"}],
+        "contact_methods": [],
     }
+
+
+_QUESTION_BY_SLOT = {
+    "rescue_region": "구조 지역을 알려주세요.",
+    "contact_methods": "입양 문의 방법을 알려주세요.",
+    "appearance": "아이의 모색이나 외형 특징을 알려주세요. 잘 모르시면 그렇게 말씀해 주세요.",
+    "health_conditions": "건강 상태나 치료 중인 질환이 있을까요? 특이사항이 없으면 없다고 말씀해 주세요.",
+    "personality_notes": "아이의 성격이나 입양 시 참고할 점을 알려주세요. 잘 모르시면 그렇게 말씀해 주세요.",
+}
+
+
+def _new_session() -> tuple[str, dict[str, Any]]:
+    session_id = f"mock_{uuid.uuid4().hex[:12]}"
+    session = {
+        "slots": _fixed_slots(),
+        "missing_slots": [
+            "rescue_region",
+            "contact_methods",
+            "appearance",
+            "health_conditions",
+            "personality_notes",
+        ],
+        "corrected_text": "갈색 믹스견을 발견했어요.",
+    }
+    _sessions[session_id] = session
+    return session_id, session
 
 
 class PipelineResponse(BaseModel):
@@ -61,28 +88,18 @@ class PipelineResponse(BaseModel):
     ttl_remaining_seconds: int
 
 
-def _pipeline_response(session_id: str, round_: int) -> PipelineResponse:
-    if round_ == 0:
-        return PipelineResponse(
-            session_id=session_id,
-            completed=False,
-            question="구조(발견)하신 지역이 어디인가요?",
-            slots=_fixed_slots(),
-            corrected_text="갈색 믹스견을 발견했어요.",
-            missing_slots=["rescue_region"],
-            pending_slot="rescue_region",
-            ready_for_notice=False,
-            ttl_remaining_seconds=1800,
-        )
+def _pipeline_response(session_id: str, session: dict[str, Any]) -> PipelineResponse:
+    missing_slots = session["missing_slots"]
+    pending_slot = missing_slots[0] if missing_slots else None
     return PipelineResponse(
         session_id=session_id,
-        completed=True,
-        question=None,
-        slots={**_fixed_slots(), "rescue_region": "서울 강남구"},
-        corrected_text="갈색 믹스견을 서울 강남구에서 발견했어요.",
-        missing_slots=[],
-        pending_slot=None,
-        ready_for_notice=True,
+        completed=not missing_slots,
+        question=_QUESTION_BY_SLOT.get(pending_slot) if pending_slot else None,
+        slots=session["slots"],
+        corrected_text=session["corrected_text"],
+        missing_slots=missing_slots,
+        pending_slot=pending_slot,
+        ready_for_notice=not missing_slots,
         ttl_remaining_seconds=1800,
     )
 
@@ -103,9 +120,8 @@ class PipelineStartRequest(BaseModel):
 
 @app.post("/pipeline/start", response_model=PipelineResponse)
 async def pipeline_start(body: PipelineStartRequest) -> PipelineResponse:
-    session_id = f"mock_{uuid.uuid4().hex[:12]}"
-    _rounds[session_id] = 0
-    return _pipeline_response(session_id, 0)
+    session_id, session = _new_session()
+    return _pipeline_response(session_id, session)
 
 
 @app.post("/stt/transcribe-and-start", response_model=SttTranscribeAndStartResponse)
@@ -114,9 +130,8 @@ async def transcribe_and_start(
     use_prompt: bool = True,
 ) -> SttTranscribeAndStartResponse:
     await file.read()
-    session_id = f"mock_{uuid.uuid4().hex[:12]}"
-    _rounds[session_id] = 0
-    base = _pipeline_response(session_id, 0)
+    session_id, session = _new_session()
+    base = _pipeline_response(session_id, session)
     return SttTranscribeAndStartResponse(
         stt_text="갈색 믹스견을 발견했어요.",
         use_prompt=use_prompt,
@@ -129,11 +144,48 @@ class PipelineAnswerRequest(BaseModel):
     answer: str
 
 
+def _is_unknown(answer: str) -> bool:
+    normalized = answer.replace(" ", "")
+    return any(value in normalized for value in ("모름", "모르겠", "미상", "알수없"))
+
+
+def _apply_answer(session: dict[str, Any], answer: str) -> None:
+    missing_slots: list[str] = session["missing_slots"]
+    if not missing_slots:
+        return
+
+    slot = missing_slots.pop(0)
+    value = answer.strip()
+    slots = session["slots"]
+
+    if slot == "rescue_region":
+        slots[slot] = value or "서울 강남구"
+    elif slot == "contact_methods":
+        phone = re.search(r"(?:0\d{1,2}[- ]?)?\d{3,4}[- ]?\d{4}", value)
+        slots[slot] = [{"type": "phone", "value": phone.group(0)}] if phone else [{"type": "other", "value": value}]
+    elif slot == "health_conditions":
+        if _is_unknown(value):
+            slots[slot] = []
+        elif any(term in value.replace(" ", "") for term in ("없음", "없어요", "건강함", "이상없")):
+            slots[slot] = ["특이사항 없음"]
+        else:
+            slots[slot] = [value]
+    else:
+        slots[slot] = "미상" if _is_unknown(value) else value
+
+    session["corrected_text"] = f"{session['corrected_text']} {value}".strip()
+
+
 @app.post("/pipeline/answer", response_model=PipelineResponse)
 async def pipeline_answer(body: PipelineAnswerRequest) -> PipelineResponse:
-    round_ = _rounds.get(body.session_id, 0) + 1
-    _rounds[body.session_id] = round_
-    return _pipeline_response(body.session_id, round_)
+    session = _sessions.get(body.session_id)
+    if session is None:
+        # 개발용 mock에서도 실제 서비스와 같이 세션을 새로 시작하지 않는다.
+        from fastapi import HTTPException
+
+        raise HTTPException(status_code=404, detail="세션을 찾을 수 없습니다.")
+    _apply_answer(session, body.answer)
+    return _pipeline_response(body.session_id, session)
 
 
 class PipelineCompleteRequest(BaseModel):
@@ -156,7 +208,8 @@ class PipelineCompleteResponse(BaseModel):
 
 @app.post("/pipeline/complete", response_model=PipelineCompleteResponse)
 async def pipeline_complete(body: PipelineCompleteRequest) -> PipelineCompleteResponse:
-    slots = {**_fixed_slots(), "rescue_region": "서울 강남구"}
+    session = _sessions.get(body.session_id)
+    slots = session["slots"] if session else _fixed_slots()
     return PipelineCompleteResponse(
         session_id=body.session_id,
         slots=slots,

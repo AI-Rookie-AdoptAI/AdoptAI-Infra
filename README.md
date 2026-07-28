@@ -40,7 +40,7 @@ Copy-Item deploy/.env.example deploy/.env
 `infra` 폴더에서 실행합니다.
 
 ```powershell
-docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.local.yml --profile mock up -d
+docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.local.yml --profile ml up -d
 ```
 
 이는 Linux/macOS에서의 `make local`과 동일합니다. 첫 실행에는 FE, BE, mock 이미지를 빌드하므로 시간이 걸릴 수 있습니다.
