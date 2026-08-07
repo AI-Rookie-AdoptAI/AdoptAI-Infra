@@ -161,7 +161,7 @@ async def pipeline_complete(body: PipelineCompleteRequest) -> PipelineCompleteRe
         session_id=body.session_id,
         slots=slots,
         notice=NoticeResponse(
-            title="[임시보호] 갈색 믹스견을 찾았어요",
+            title="[임시보호] 갈색 믹스견의 새 가족을 기다려요",
             body="서울 강남구에서 발견된 갈색 믹스견입니다. (mock 응답)",
             info_table={"품종": "믹스견", "발견 장소": "서울 강남구"},
             platform="naver_cafe",
@@ -184,7 +184,7 @@ async def generate_all_notices(slots: dict[str, Any]) -> NoticeAllResponse:
     return NoticeAllResponse(
         notices={
             platform: NoticeResponse(
-                title="[임시보호] 갈색 믹스견의 가족을 찾아요",
+                title="[임시보호] 갈색 믹스견과 함께할 가족을 기다려요",
                 body=f"서울 강남구에서 발견된 갈색 믹스견입니다. {label} 공고입니다. (mock 응답)",
                 info_table={"품종": str(slots.get("breed") or "믹스견"), "발견 장소": str(slots.get("rescue_region") or "서울 강남구")},
                 platform=platform,
