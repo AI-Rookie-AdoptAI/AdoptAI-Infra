@@ -1,10 +1,13 @@
 COMPOSE      = docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.local.yml
 PROD_COMPOSE = docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.prod.yml
 
-.PHONY: bootstrap local local-ml down logs prod-config
+.PHONY: bootstrap sync local local-ml down logs prod-config
 
 bootstrap:  ## INFRA와 같은 상위 폴더에 BE/FE/STT/VISION 레포 clone
 	./scripts/bootstrap.sh
+
+sync:       ## 모든 레포(BE/FE/STT/VISION + infra) git pull --rebase
+	./scripts/sync.sh
 
 local:      ## BE + mock — BE/FE dev, no ML models needed
 	$(COMPOSE) --profile mock up -d

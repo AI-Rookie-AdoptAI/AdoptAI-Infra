@@ -42,6 +42,8 @@ services:
       - internal
     environment:
       NEXT_PUBLIC_API_URL: /api/v1
+      NEXT_PUBLIC_USE_MOCK: "false"
+      NEXT_PUBLIC_USE_STREAM: "false"
       # 로그인 화면에 노출할 소셜 버튼. BE에 키가 설정된 provider만 적을 것.
       NEXT_PUBLIC_OAUTH_PROVIDERS: ${NEXT_PUBLIC_OAUTH_PROVIDERS:-}
     healthcheck:

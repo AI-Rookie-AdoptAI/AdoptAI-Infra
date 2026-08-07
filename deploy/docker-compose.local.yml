@@ -4,10 +4,10 @@
 services:
   fe:
     build:
-      context: ../../FE
+      context: ../../fe
       target: development
     volumes:
-      - ../../FE:/app
+      - ../../fe:/app
       - fe-node-modules:/app/node_modules
       - fe-next-cache:/app/.next
     ports:
